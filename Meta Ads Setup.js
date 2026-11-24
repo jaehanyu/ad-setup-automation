@@ -114,7 +114,8 @@ function setToken() {
   const token = res.getResponseText().trim();
   if (!token) return ui.alert('토큰이 비어 있습니다.');
   PropertiesService.getScriptProperties().setProperty('META_TOKEN', token);
-  ui.alert('저장했습니다. [연결 테스트]로 확인하세요.');
+  const tok = metaTokenCheck_();
+  ui.alert('저장했습니다. [연결 테스트]로 확인하세요.' + (tok.info ? '\n토큰 만료: ' + tok.info : '') + (tok.err ? '\n⚠ ' + tok.err : ''));
 }
 
 function testConnection() {
@@ -131,7 +132,8 @@ function testConnection() {
         return `❌ act_${id} ${e.message}`;
       }
     });
-    ui.alert(`토큰 사용자: ${me.name} (${me.id})\n\n${lines.join('\n')}`);
+    const tok = metaTokenCheck_();
+    ui.alert(`토큰 사용자: ${me.name} (${me.id})\n토큰 만료: ${tok.info || '확인 불가'}${tok.warn ? '\n⚠ ' + tok.warn : ''}\n\n${lines.join('\n')}`);
   } catch (e) {
     ui.alert('연결 실패: ' + e.message);
   }
@@ -147,6 +149,8 @@ function metaPreview() {
   const ui = SpreadsheetApp.getUi();
   removeLegacyTriggers_();
   applyAllCommonFormats_();
+  const tok = metaTokenCheck_();
+  if (tok.err) return ui.alert(tok.err);
   const sheet = SpreadsheetApp.getActive().getSheetByName(CONFIG.WORKS_SHEET);
   const col = ensureResultColumns_(sheet);
   const templates = readTemplates_();
@@ -155,6 +159,7 @@ function metaPreview() {
   const ad = metaAdapter_();
   const plan = resolvePlan_(pending.map(p => metaItem_(p, templates, ad)), ad);
   plan.media = 'meta';
+  plan.notes = tok.warn ? [tok.warn] : [];
   plan.fp = sheetFingerprint_(sheet, pending.map(p => p.rowNum));
   showPlanDialog_(plan, ad, 'metaExecutePlan');
 }
@@ -216,6 +221,29 @@ function metaContext_() {
     createSet: (e, campaignId, owner, saveId) => metaCreateSet_(e, campaignId, owner, saveId),
     createAd: (it, setId, campaignId) => metaCreateAd_(it, rows[it.row], setId, campaignId, ad, r => write(it.row, r))
   };
+}
+
+/**
+ * Meta 토큰 만료 확인 (debug_token). {err} = 진행 불가, {warn} = 확인창 상단 경고(만료 7일 전부터), {info} = 만료일 표시
+ * 확인 자체가 실패하면 경고 없이 진행하고, 실제 호출에서 오류가 나면 그때 안내
+ */
+const META_TOKEN_WARN_DAYS = 7;
+function metaTokenCheck_() {
+  const token = PropertiesService.getScriptProperties().getProperty('META_TOKEN');
+  if (!token) return { err: '토큰이 없습니다. [Meta 세팅] > [토큰 설정]을 먼저 하세요.' };
+  let d;
+  try { d = api('GET', '/debug_token', { input_token: token }).data || {}; }
+  catch (e) { return /\[Meta 190[\/\]]/.test(e.message) ? { err: friendlyError_(e.message) } : {}; }
+  if (d.is_valid === false) return { err: 'Meta 토큰이 만료됐거나 잘못됐습니다. 새 토큰을 발급해 [Meta 세팅] > [토큰 설정]으로 바꾸세요.' };
+  const exp = Number(d.expires_at || 0) * 1000;
+  if (!exp) return { info: '만료 없음' };
+  const when = Utilities.formatDate(new Date(exp), CONFIG.TZ, 'yyyy-MM-dd HH:mm');
+  const left = exp - Date.now();
+  if (left <= 0) return { err: `Meta 토큰이 ${when}에 만료됐습니다. 새 토큰을 발급해 [Meta 세팅] > [토큰 설정]으로 바꾸세요.`, info: when };
+  if (left < META_TOKEN_WARN_DAYS * 864e5) {
+    return { warn: `Meta 토큰이 ${Math.ceil(left / 864e5)}일 뒤(${when}) 만료됩니다. 미리 새 토큰을 발급해 [토큰 설정]으로 바꾸세요.`, info: when };
+  }
+  return { info: `${when} (${Math.floor(left / 864e5)}일 남음)` };
 }
 
 // ───────────────────────── 계획(검증) ─────────────────────────
