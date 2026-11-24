@@ -1198,8 +1198,21 @@ function logRun_(media, plan, it, result, ids, msg) {
   } catch (e) { console.warn('실행 기록 실패: ' + e.message); }
 }
 
+let RUNNER_EMAIL_;
+/** 실행자 이메일: 개인 Gmail 계정은 Session 이 빈 값을 주는 경우가 있어 Google 계정 정보 API로 한 번 더 확인 (권한 userinfo.email 사용) */
 function runner_() {
-  try { return Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail() || ''; } catch (e) { return ''; }
+  if (RUNNER_EMAIL_ !== undefined) return RUNNER_EMAIL_;
+  let email = '';
+  try { email = Session.getActiveUser().getEmail() || Session.getEffectiveUser().getEmail() || ''; } catch (e) { /* 다음 방법 */ }
+  if (!email) {
+    try {
+      const r = UrlFetchApp.fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+        headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true
+      });
+      if (r.getResponseCode() === 200) email = JSON.parse(r.getContentText()).email || '';
+    } catch (e) { /* 이메일 없이 기록 */ }
+  }
+  return (RUNNER_EMAIL_ = email);
 }
 
 // ───────────────────────── 공통: 오류 메시지 → 고칠 방법 ─────────────────────────
