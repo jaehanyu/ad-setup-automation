@@ -431,9 +431,13 @@ function metaCreateAd_(it, row, adsetId, campaignId, ad, save) {
     media.cards = plan.cards.map(c => ({ hash: uploadImage_(act, c.url), title: c.title }));
   }
 
+  // 앱+웹 동시 최적화 세트면 수동 랜딩(기본 앱 → 보조 웹사이트)으로 세팅 (세트마다 1회 조회)
+  plan.omni = omniInfo_(adsetId);
+
   let creativeId = row.rCreative;   // 이전 실행에서 만든 크리에이티브가 있으면 재사용
   if (!creativeId) {
     const spec = buildCreativeSpec_(act, o.origCreative, row, plan, media);
+    if (plan.omni && row.url) applyOmniLanding_(spec, row.url, plan.omni);
     creativeId = createCreativeWithFallbacks_(act, spec, plan).id;
     save({ setId: adsetId, creativeId });
   }
@@ -607,6 +611,76 @@ function buildCarouselLinkData_(orig, row, cards) {
 }
 
 /**
+ * 광고 세트가 앱+웹 동시 최적화(전환 위치: 웹사이트 및 앱)인지 확인하고 앱 정보를 돌려준다. 아니면 null.
+ *  - promoted_object.omnichannel_object 에 app·pixel 이 둘 다 있으면 동시 최적화
+ */
+function omniInfo_(adsetId) {
+  const cache = CacheService.getScriptCache();
+  const key = 'omni_' + adsetId;
+  const hit = cache.get(key);
+  if (hit) return hit === 'none' ? null : JSON.parse(hit);
+
+  const s = api('GET', '/' + adsetId, { fields: 'promoted_object' });
+  const oc = (s.promoted_object || {}).omnichannel_object || {};
+  const app = (oc.app || [])[0];
+  if (!app || !(oc.pixel || []).length) { cache.put(key, 'none', 600); return null; }
+
+  const urls = (app.object_store_urls || []).map(String);
+  const play = urls.find(u => /play\.google\.com/.test(u)) || '';
+  const ios = urls.find(u => /apple\.com/.test(u)) || '';
+  let appName = '';
+  try { appName = api('GET', '/' + app.application_id, { fields: 'name' }).name || ''; } catch (e) { /* 이름 조회 권한 없음 → 아래 기본값 */ }
+  const info = {
+    appId: String(app.application_id),
+    appName: appName || 'App',
+    storeUrls: urls,
+    androidPkg: ((play.match(/[?&]id=([^&]+)/) || [])[1]) || '',
+    iosId: ((ios.match(/id(\d+)/) || [])[1]) || ''
+  };
+  cache.put(key, JSON.stringify(info), 600);
+  return info;
+}
+
+/**
+ * 앱+웹 동시 최적화 세트용 랜딩: 수동 랜딩 페이지, 기본 = 앱(딥 링크), 보조 = 웹사이트
+ *  - 딥 링크와 웹사이트 URL 모두 새 랜딩 URL(원링크)
+ *  - Meta 필수: applink_treatment(앱 링크 처리 방식) + 앱 정보(omnichannel_link_spec)
+ */
+function applyOmniLanding_(spec, url, omni) {
+  spec.applink_treatment = 'deeplink_with_web_fallback';   // 앱으로 열고, 안 되면 웹사이트
+  const platform = {};
+  if (omni.androidPkg) platform.android = { app_name: omni.appName, package_name: omni.androidPkg, url };
+  if (omni.iosId) platform.ios = { app_name: omni.appName, app_store_id: omni.iosId, url };
+  const ols = { web: { url }, app: { application_id: omni.appId, platform_specs: platform } };
+
+  if (spec.asset_feed_spec) {
+    const afs = spec.asset_feed_spec;
+    const base = (afs.link_urls || [{}])[0] || {};
+    afs.link_urls = [Object.assign({}, base, {
+      website_url: url,
+      deeplink_url: url,
+      object_store_urls: omni.storeUrls,
+      omnichannel_link_spec: ols
+    })];
+    return;
+  }
+  const ld = (spec.object_story_spec || {}).link_data;
+  if (ld) {
+    const setCta = cta => {
+      cta.value = Object.assign({}, cta.value || {}, { link: url, app_link: url });
+      return cta;
+    };
+    ld.link = url;
+    ld.call_to_action = setCta(ld.call_to_action || { type: 'LEARN_MORE' });
+    (ld.child_attachments || []).forEach(c => {
+      c.link = url;
+      c.call_to_action = setCta(c.call_to_action || { type: ld.call_to_action.type });
+    });
+    spec.omnichannel_link_spec = ols;
+  }
+}
+
+/**
  * 원본의 Advantage+ 크리에이티브 설정(degrees_of_freedom_spec)을 새로 쓸 수 있는 형태로 정리
  *  - 지원 중단된 standard_enhancements(기본 개선 사항)는 제거
  *  - 기능별로 enroll_status(OPT_IN/OPT_OUT)만 남기고 읽기 전용 정보(action_metadata 등)는 제거
@@ -669,12 +743,28 @@ function createAdWithFallbacks_(act, adParams, trackingSpecs, plan) {
 
 /** 크리에이티브 생성 + Meta가 거부하는 원본 설정을 걷어내며 재시도 (CTA → 더 알아보기, 개선 사항 설정 → 제외) */
 function createCreativeWithFallbacks_(act, spec, plan) {
-  let ctaFixed = false, dofDropped = false;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let ctaFixed = false, dofDropped = false, olsDropped = false, storeAdded = false;
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
       return api('POST', '/' + act + '/adcreatives', spec);
     } catch (e) {
       const msg = e.message;
+      // 앱+웹 동시 최적화(링크·캐러셀형): 크리에이티브 최상위 앱 정보를 거부하면 빼고 재시도
+      if (!olsDropped && spec.omnichannel_link_spec && /omnichannel_link_spec/i.test(msg) && !/required|필요/i.test(msg)) {
+        delete spec.omnichannel_link_spec;
+        olsDropped = true;
+        continue;
+      }
+      // 앱+웹 동시 최적화: 앱 스토어 링크 누락 → 버튼 링크를 스토어 URL로(딥 링크·웹사이트 URL은 원링크 유지)
+      if (!storeAdded && plan.omni && /1359187|1885949|app store|앱 스토어/i.test(msg)) {
+        const ld = (spec.object_story_spec || {}).link_data;
+        const store = (plan.omni.storeUrls || [])[0];
+        if (ld && store) {
+          [ld].concat(ld.child_attachments || []).forEach(x => { if (x.call_to_action) x.call_to_action.value = Object.assign({}, x.call_to_action.value, { link: store }); });
+          storeAdded = true;
+          continue;
+        }
+      }
       if (!ctaFixed && /call ?to ?action/i.test(msg)) {
         if (spec.asset_feed_spec) spec.asset_feed_spec.call_to_action_types = ['LEARN_MORE'];
         const cta = ((spec.object_story_spec.link_data || spec.object_story_spec.video_data || {}).call_to_action);
