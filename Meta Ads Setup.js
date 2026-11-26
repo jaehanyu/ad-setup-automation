@@ -471,22 +471,36 @@ function buildCreativeSpec_(act, orig, row, plan, media) {
     const old = oss.link_data || oss.video_data || {};
     const origCta = old.call_to_action || {};
     const body = row.body || ((oafs.bodies || [])[0] || {}).text || old.message || '';
-    const titles = [...new Set(media.cards.map(c => c.title).filter(Boolean))];
+    // 다이내믹 크리에이티브가 되지 않도록 '노출 위치별 소재(PLACEMENT)' 캐러셀로: 카드 순서·카드별 제목 고정
+    const cardLabel = i => 'card_' + (i + 1);
+    const titleLabel = i => 'card_title_' + (i + 1);
     const afsC = {
-      images: media.cards.map(c => ({ hash: c.hash })),
+      images: media.cards.map((c, i) => ({ hash: c.hash, adlabels: [{ name: cardLabel(i) }] })),
       bodies: [{ text: body }],
       link_urls: [{ website_url: row.url }],
       call_to_action_types: [origCta.type || (oafs.call_to_action_types || [])[0] || 'LEARN_MORE'],
-      ad_formats: ['CAROUSEL']
+      ad_formats: ['CAROUSEL'],
+      carousels: [{
+        adlabels: [{ name: 'carousel_1' }],
+        multi_share_end_card: false,
+        multi_share_optimized: false,
+        child_attachments: media.cards.map((c, i) => {
+          const ca = { image_label: { name: cardLabel(i) } };
+          if (c.title) ca.title_label = { name: titleLabel(i) };
+          return ca;
+        })
+      }],
+      optimization_type: 'PLACEMENT',
+      asset_customization_rules: [{ customization_spec: { age_min: 13, age_max: 65 }, carousel_label: { name: 'carousel_1' }, priority: 1 }]
     };
-    if (titles.length) afsC.titles = titles.map(t => ({ text: t }));
+    const titled = media.cards.map((c, i) => c.title ? { text: c.title, adlabels: [{ name: titleLabel(i) }] } : null).filter(Boolean);
+    if (titled.length) afsC.titles = titled;
     spec.object_story_spec = { page_id: oss.page_id, instagram_user_id: oss.instagram_user_id };
     spec.asset_feed_spec = afsC;
     if (orig.url_tags) spec.url_tags = orig.url_tags;
     const dofO = sanitizeDof_(orig.degrees_of_freedom_spec);
     if (dofO) spec.degrees_of_freedom_spec = dofO;
     spec.contextual_multi_ads = { enroll_status: CONFIG.MULTI_ADVERTISER_ADS };
-    (plan.altered = plan.altered || []).push('앱+웹 세트 캐러셀 → 에셋 피드 캐러셀로 생성 (카드 순서·카드별 제목은 Meta가 조합할 수 있음)');
     return spec;
   }
 
