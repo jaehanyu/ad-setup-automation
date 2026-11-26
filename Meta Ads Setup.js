@@ -463,6 +463,33 @@ function buildCreativeSpec_(act, orig, row, plan, media) {
   oss.instagram_user_id = String(igId);
   delete oss.instagram_actor_id;
 
+  if (plan.mediaType === '캐러셀' && plan.omni && row.url) {
+    // ── 앱+웹 동시 최적화 세트의 캐러셀: 카드형 링크 광고는 Meta가 앱 스토어 링크를 못 받아 거부(1359187)
+    //    → 에셋 피드 캐러셀(ad_formats=CAROUSEL)로 만들고, 랜딩은 applyOmniLanding_ 에서 채운다 ──
+    if (!oss.page_id) throw new Error('원본 광고에서 페이스북 페이지를 찾지 못했습니다.');
+    const oafs = orig.asset_feed_spec || {};
+    const old = oss.link_data || oss.video_data || {};
+    const origCta = old.call_to_action || {};
+    const body = row.body || ((oafs.bodies || [])[0] || {}).text || old.message || '';
+    const titles = [...new Set(media.cards.map(c => c.title).filter(Boolean))];
+    const afsC = {
+      images: media.cards.map(c => ({ hash: c.hash })),
+      bodies: [{ text: body }],
+      link_urls: [{ website_url: row.url }],
+      call_to_action_types: [origCta.type || (oafs.call_to_action_types || [])[0] || 'LEARN_MORE'],
+      ad_formats: ['CAROUSEL']
+    };
+    if (titles.length) afsC.titles = titles.map(t => ({ text: t }));
+    spec.object_story_spec = { page_id: oss.page_id, instagram_user_id: oss.instagram_user_id };
+    spec.asset_feed_spec = afsC;
+    if (orig.url_tags) spec.url_tags = orig.url_tags;
+    const dofO = sanitizeDof_(orig.degrees_of_freedom_spec);
+    if (dofO) spec.degrees_of_freedom_spec = dofO;
+    spec.contextual_multi_ads = { enroll_status: CONFIG.MULTI_ADVERTISER_ADS };
+    (plan.altered = plan.altered || []).push('앱+웹 세트 캐러셀 → 에셋 피드 캐러셀로 생성 (카드 순서·카드별 제목은 Meta가 조합할 수 있음)');
+    return spec;
+  }
+
   if (plan.mediaType === '캐러셀') {
     // ── 캐러셀: 원본의 페이지·인스타그램·랜딩 방식·CTA·문구만 가져와 카드형 링크 광고로 새로 만든다 ──
     spec.object_story_spec = { page_id: oss.page_id, instagram_user_id: oss.instagram_user_id, link_data: buildCarouselLinkData_(orig, row, media.cards) };
