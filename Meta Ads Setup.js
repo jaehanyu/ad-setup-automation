@@ -76,6 +76,8 @@ const H = {
   feedImg: '피드 정방형 이미지 URL (1080×1080)',
   vertImg: '릴스·스토리 세로 이미지 URL (1080×1920)',
   video: '영상 소재 파일 URL',
+  cardImgs: '캐러셀 카드 이미지 URL (줄바꿈 구분, 2~10장)',
+  cardTitles: '캐러셀 카드 제목 (줄바꿈 구분, 선택)',
   // 결과 열 (없으면 자동 추가)
   rCampaign: '결과 캠페인 ID',
   rAdset: '결과 광고 세트 ID',
@@ -85,7 +87,8 @@ const H = {
   rMsg: '처리 메시지'
 };
 const RESULT_HEADERS = [H.rCampaign, H.rAdset, H.rCreative, H.rAd, H.rTime, H.rMsg];
-const OPTIONAL_HEADERS = [H.adStart, H.adEnd]; // 없어도 동작하는 선택 열
+const OPTIONAL_HEADERS = [H.adStart, H.adEnd, H.cardImgs, H.cardTitles]; // 없어도 동작하는 선택 열
+const MEDIA_TYPES = ['이미지', '영상', '캐러셀', '원본 유지'];
 
 // Templates 시트 헤더
 const T = {
@@ -262,9 +265,11 @@ function buildPlan_(row, templates) {
   if (!row.adName) throw new Error('새 광고명이 비어 있습니다.');
 
   const mediaType = row.mediaType || tpl.mediaType || '원본 유지';
-  if (['이미지', '영상', '원본 유지'].indexOf(mediaType) < 0) throw new Error(`새 소재 유형 값 오류: '${mediaType}'`);
+  if (MEDIA_TYPES.indexOf(mediaType) < 0) throw new Error(`새 소재 유형 값 오류: '${mediaType}' (${MEDIA_TYPES.join(' / ')} 중 선택)`);
   if (mediaType === '이미지' && (!row.feedImg || !row.vertImg)) throw new Error('이미지 소재는 피드 정방형·세로 이미지 URL이 모두 필요합니다.');
   if (mediaType === '영상' && !row.video) throw new Error('영상 소재 파일 URL이 비어 있습니다.');
+  let cards = [];
+  if (mediaType === '캐러셀') cards = carouselCards_(row);
 
   // 세트 일정·예산은 신규 세트에만 적용 (기존 세트는 건드리지 않음)
   let budgetType = '기존 예산 유지', budget = 0, start = '', end = '';
@@ -288,24 +293,37 @@ function buildPlan_(row, templates) {
     metaCheckImage_(driveBlob_(row.vertImg), 'vertical', warnings);
   }
   if (mediaType === '영상') driveCheck_(row.video);
+  if (mediaType === '캐러셀') cards.forEach((c, i) => metaCheckImage_(driveBlob_(c.url), 'card', warnings, i + 1));
 
   return {
     accountId: tpl.accountId,
     templateAdId: tpl.adId,
-    newCampaign, newAdset, mediaType, budgetType, budget, start, end, adStart, adEnd, warnings,
-    describe: `${newCampaign ? '신규 캠페인 · ' : ''}${newAdset ? '신규 세트' : '기존 세트'} · ${mediaType}${adStart || adEnd ? ' · 광고 일정 지정' : ''}`
+    newCampaign, newAdset, mediaType, budgetType, budget, start, end, adStart, adEnd, warnings, cards,
+    describe: `${newCampaign ? '신규 캠페인 · ' : ''}${newAdset ? '신규 세트' : '기존 세트'} · ${mediaType}${cards.length ? ' ' + cards.length + '장' : ''}${adStart || adEnd ? ' · 광고 일정 지정' : ''}`
   };
 }
 
+/**
+ * 캐러셀 카드 목록: 이미지 URL을 줄바꿈으로 2~10개, 제목은 비우거나 1개(모든 카드 공통) 또는 카드 수만큼
+ */
+function carouselCards_(row) {
+  const lines = v => String(v || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const urls = lines(row.cardImgs);
+  if (urls.length < 2 || urls.length > 10) throw new Error(`캐러셀은 카드 이미지 URL이 2~10개 필요합니다 (현재 ${urls.length}개). '${H.cardImgs}' 열에 줄바꿈으로 넣으세요.`);
+  const titles = lines(row.cardTitles);
+  if (titles.length > 1 && titles.length !== urls.length) throw new Error(`캐러셀 카드 제목이 ${titles.length}개인데 이미지는 ${urls.length}개입니다 (비우거나, 1개 또는 이미지 수만큼).`);
+  return urls.map((url, i) => ({ url, title: titles.length === 1 ? titles[0] : (titles[i] || '') }));
+}
+
 /** Meta 이미지 규격: JPG/PNG, 짧은 변 600px 이상, 30MB 이하 (비율이 다르면 경고만: Meta가 잘라서 노출) */
-function metaCheckImage_(blob, kind, warnings) {
+function metaCheckImage_(blob, kind, warnings, cardNo) {
   const i = imgInfo_(blob);
-  const label = kind === 'feed' ? '피드 정방형 이미지' : '릴스·스토리 세로 이미지';
+  const label = kind === 'card' ? `캐러셀 ${cardNo}번 카드 이미지` : kind === 'feed' ? '피드 정방형 이미지' : '릴스·스토리 세로 이미지';
   if (i.type === 'OTHER') throw new Error(`${label}가 JPG/PNG 파일이 아닙니다.`);
   if (i.bytes > 30 * 1024 * 1024) throw new Error(`${label}가 30MB를 넘습니다.`);
   if (Math.min(i.w, i.h) < 600) throw new Error(`${label}가 너무 작습니다 (현재 ${i.w}×${i.h}, 짧은 변 600px 이상 필요)`);
-  const want = kind === 'feed' ? 1 : 9 / 16;
-  if (!ratioIs_(i.w, i.h, want)) warnings.push(`${label} 비율이 ${kind === 'feed' ? '1:1' : '9:16'}이 아님 (${i.w}×${i.h}) → Meta가 잘라서 노출`);
+  const want = kind === 'vertical' ? 9 / 16 : 1;
+  if (!ratioIs_(i.w, i.h, want)) warnings.push(`${label} 비율이 ${kind === 'vertical' ? '9:16' : '1:1'}이 아님 (${i.w}×${i.h}) → Meta가 잘라서 노출`);
 }
 
 // ───────────────────────── Meta 조회 (계획 단계, 읽기만) ─────────────────────────
@@ -409,6 +427,8 @@ function metaCreateAd_(it, row, adsetId, campaignId, ad, save) {
   } else if (plan.mediaType === '영상') {
     media.videoId = uploadVideo_(act, row.video);
     media.thumbUrl = videoThumbnail_(media.videoId);
+  } else if (plan.mediaType === '캐러셀') {
+    media.cards = plan.cards.map(c => ({ hash: uploadImage_(act, c.url), title: c.title }));
   }
 
   let creativeId = row.rCreative;   // 이전 실행에서 만든 크리에이티브가 있으면 재사용
@@ -438,6 +458,17 @@ function buildCreativeSpec_(act, orig, row, plan, media) {
   if (!igId) throw new Error('원본 광고에 인스타그램 프로필이 없습니다. 인스타그램 프로필이 선택된 광고를 템플릿 원본으로 쓰세요.');
   oss.instagram_user_id = String(igId);
   delete oss.instagram_actor_id;
+
+  if (plan.mediaType === '캐러셀') {
+    // ── 캐러셀: 원본의 페이지·인스타그램·랜딩 방식·CTA·문구만 가져와 카드형 링크 광고로 새로 만든다 ──
+    spec.object_story_spec = { page_id: oss.page_id, instagram_user_id: oss.instagram_user_id, link_data: buildCarouselLinkData_(orig, row, media.cards) };
+    if (!spec.object_story_spec.page_id) throw new Error('원본 광고에서 페이스북 페이지를 찾지 못했습니다.');
+    if (orig.url_tags) spec.url_tags = orig.url_tags;
+    const dofC = sanitizeDof_(orig.degrees_of_freedom_spec);
+    if (dofC) spec.degrees_of_freedom_spec = dofC;
+    spec.contextual_multi_ads = { enroll_status: CONFIG.MULTI_ADVERTISER_ADS };
+    return spec;
+  }
 
   if (orig.asset_feed_spec) {
     // ── 노출 위치별 소재(에셋 피드) 크리에이티브 ──
@@ -539,6 +570,43 @@ function buildCreativeSpec_(act, orig, row, plan, media) {
 }
 
 /**
+ * 캐러셀 link_data
+ *  - 원본 랜딩이 앱스토어면: 랜딩 = 스토어 URL 유지, 새 URL(원링크)은 모든 카드의 딥 링크(app_link)로
+ *  - 아니면: 모든 카드의 웹사이트 URL = 새 URL
+ *  - 카드 순서는 시트에 넣은 순서 그대로 (Meta 자동 순서 변경·마지막 프로필 카드 끔)
+ */
+function buildCarouselLinkData_(orig, row, cards) {
+  const oss = orig.object_story_spec || {};
+  const afs = orig.asset_feed_spec || {};
+  const ld = oss.link_data || {};
+  const vd = oss.video_data || {};
+  const origCta = ld.call_to_action || vd.call_to_action || {};
+  const origLink = ((afs.link_urls || [])[0] || {}).website_url || ld.link || (origCta.value || {}).link || '';
+  const ctaType = origCta.type || (afs.call_to_action_types || [])[0] || 'LEARN_MORE';
+  const body = row.body || ((afs.bodies || [])[0] || {}).text || ld.message || vd.message || '';
+
+  const app = isStoreUrl_(origLink);
+  const link = app ? origLink : (row.url || origLink);
+  if (!link) throw new Error('캐러셀 랜딩 URL이 없습니다 (새 랜딩 URL을 입력하세요).');
+  const ctaValue = app ? { link, app_link: row.url || ((origCta.value || {}).app_link) || '' } : { link };
+  if (app && !ctaValue.app_link) delete ctaValue.app_link;
+
+  const out = {
+    link,
+    message: body,
+    multi_share_optimized: false,
+    multi_share_end_card: false,
+    call_to_action: { type: ctaType, value: ctaValue },
+    child_attachments: cards.map(c => {
+      const card = { link, image_hash: c.hash, call_to_action: { type: ctaType, value: Object.assign({}, ctaValue) } };
+      if (c.title) card.name = c.title;
+      return card;
+    })
+  };
+  return out;
+}
+
+/**
  * 원본의 Advantage+ 크리에이티브 설정(degrees_of_freedom_spec)을 새로 쓸 수 있는 형태로 정리
  *  - 지원 중단된 standard_enhancements(기본 개선 사항)는 제거
  *  - 기능별로 enroll_status(OPT_IN/OPT_OUT)만 남기고 읽기 전용 정보(action_metadata 등)는 제거
@@ -611,6 +679,7 @@ function createCreativeWithFallbacks_(act, spec, plan) {
         if (spec.asset_feed_spec) spec.asset_feed_spec.call_to_action_types = ['LEARN_MORE'];
         const cta = ((spec.object_story_spec.link_data || spec.object_story_spec.video_data || {}).call_to_action);
         if (cta) cta.type = 'LEARN_MORE';
+        ((spec.object_story_spec.link_data || {}).child_attachments || []).forEach(c => { if (c.call_to_action) c.call_to_action.type = 'LEARN_MORE'; });
         ctaFixed = true;
         plan.describe += ' · CTA 더 알아보기로 대체';
         (plan.altered = plan.altered || []).push('원본과 다름 - CTA를 더 알아보기로 대체');
