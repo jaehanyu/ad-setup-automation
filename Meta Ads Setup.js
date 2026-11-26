@@ -480,8 +480,9 @@ function buildCreativeSpec_(act, orig, row, plan, media) {
       link_urls: [{ website_url: row.url }],
       call_to_action_types: [origCta.type || (oafs.call_to_action_types || [])[0] || 'LEARN_MORE'],
       ad_formats: ['CAROUSEL'],
-      carousels: [{
-        adlabels: [{ name: 'carousel_1' }],
+      // 노출 위치 맞춤은 규칙이 2개 이상이어야 함 → 같은 카드 구성의 캐러셀 2개(스토리·릴스용 / 나머지)
+      carousels: ['carousel_story', 'carousel_feed'].map(name => ({
+        adlabels: [{ name }],
         multi_share_end_card: false,
         multi_share_optimized: false,
         child_attachments: media.cards.map((c, i) => {
@@ -489,9 +490,20 @@ function buildCreativeSpec_(act, orig, row, plan, media) {
           if (c.title) ca.title_label = { name: titleLabel(i) };
           return ca;
         })
-      }],
+      })),
       optimization_type: 'PLACEMENT',
-      asset_customization_rules: [{ customization_spec: { age_min: 13, age_max: 65 }, carousel_label: { name: 'carousel_1' }, priority: 1 }]
+      asset_customization_rules: [
+        {
+          customization_spec: {
+            publisher_platforms: ['facebook', 'instagram'],
+            facebook_positions: ['story', 'facebook_reels'],
+            instagram_positions: ['story', 'reels']
+          },
+          carousel_label: { name: 'carousel_story' },
+          priority: 1
+        },
+        { customization_spec: { age_min: 13, age_max: 65 }, carousel_label: { name: 'carousel_feed' }, priority: 2 }
+      ]
     };
     const titled = media.cards.map((c, i) => c.title ? { text: c.title, adlabels: [{ name: titleLabel(i) }] } : null).filter(Boolean);
     if (titled.length) afsC.titles = titled;
